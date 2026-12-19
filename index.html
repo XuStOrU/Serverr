@@ -250,8 +250,7 @@ const CATEGORIES = [
     icon: 'home',
     desc: 'О боте, быстрый поиск и навигация',
     commands: [
-      { cmd: '/commands', aliases: '/comm, команды', desc: 'Интерактивное меню разделов прямо в чате.' },
-      { cmd: '/help', aliases: '/помощь, /info', desc: 'Отправляет ссылку и кнопку на канал @HelpVanura.' },
+      { cmd: '/help', aliases: '/помощь, /info', desc: 'Отправляет ссылку и кнопку на бота @Vanuramanagetbot, где можно нажать «КОМАНДЫ» и открыть WebApp.' },
       { cmd: '/start', aliases: 'ЛС', desc: 'Приветствие и кнопка добавления бота в групповой чат.' },
     ],
   },
@@ -259,9 +258,9 @@ const CATEGORIES = [
     id: 'shop',
     title: 'Магазин',
     icon: 'shopping-bag',
-    desc: 'Молотки, мазь, скип и фермы (только WebApp)',
+    desc: 'Цены и команды покупки для чата',
     commands: [
-      { cmd: '/shop', aliases: 'в ЛС боту', desc: 'Открывает этот WebApp-магазин. Все покупки молотков, мази, скипов и ферм проходят только здесь.' },
+      { cmd: '/shop', aliases: 'в ЛС боту', desc: 'Открывает этот WebApp-магазин. Скопируй команду покупки и отправь в чат — бот проверит баланс и выдаст товар.' },
       { cmd: '/fermaVanurok', aliases: 'ферма ванюрок', desc: 'Собирает накопленный доход с твоих ферм в чате.' },
     ],
   },
@@ -276,8 +275,8 @@ const CATEGORIES = [
       { cmd: '/fermaVanurok', aliases: 'ферма ванюрок', desc: 'Забрать пассивный доход с ферм (покупаются за Ванюрки Плюс в WebApp).' },
       { cmd: '/mogstatus', aliases: 'мой мог', desc: 'Карточка ранга, текущего молотка, балансов ванюрок/плюс, ферм и прогресса.' },
       { cmd: '/leadersMMogerov', aliases: '/mogtop, топ мог', desc: 'Лидерборд могеров (чат и глобально).' },
-      { cmd: '/skipmolotok', aliases: '7 ванюрок (WebApp)', desc: 'Скип таймера молотка — покупается только в разделе «Магазин».' },
-      { cmd: '/maz', aliases: '30 ванюрок (WebApp)', desc: 'Мазь от прыщей (+15 к прогрессу) — покупается только в разделе «Магазин».' },
+      { cmd: '/skipmolotok', aliases: '7 ванюрок (WebApp)', desc: 'Скип таймера молотка — можно купить командой /appskip или /appmaz в чате.' },
+      { cmd: '/maz', aliases: '30 ванюрок (WebApp)', desc: 'Мазь от прыщей (+15 к прогрессу) — можно купить командой /appskip или /appmaz в чате.' },
     ],
   },
   {
@@ -448,88 +447,7 @@ const CATEGORIES = [
 let activeCategory = 'home';
 let searchQuery = '';
 let selectedMogFrom = 0;
-// Live API sync (real SQLite balances via Telegram initData HMAC verification)
-const DEFAULT_API_URL = '';
-function getApiBase() {
-  try {
-    const p = new URLSearchParams(window.location.search).get('api');
-    if (p) return p.replace(/\/+$/, '');
-    const saved = localStorage.getItem('mv_api_url');
-    if (saved) return saved.replace(/\/+$/, '');
-  } catch (_) {}
-  if (DEFAULT_API_URL) return DEFAULT_API_URL.replace(/\/+$/, '');
-  if (window.location.protocol === 'https:' && !window.location.hostname.includes('github.io') && !window.location.hostname.includes('vercel.app')) {
-    return window.location.origin;
-  }
-  return '';
-}
-function getInitData() {
-  try {
-    return (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || '';
-  } catch (_) { return ''; }
-}
-
-let liveState = null; // null = not yet loaded from bot
-let apiStatus = 'idle'; // idle | loading | ok | error
-let apiError = '';
-
-async function fetchLiveState() {
-  const api = getApiBase();
-  const initData = getInitData();
-  if (!api || !initData) {
-    apiStatus = 'error';
-    apiError = !api
-      ? 'Укажи HTTPS-адрес API бота (например https://твой-домен.com).'
-      : 'Открой Mini App внутри Telegram (https://t.me/Vanuramanagetbot/VanuraSetings).';
-    renderDetail();
-    return;
-  }
-  apiStatus = 'loading';
-  apiError = '';
-  try {
-    const res = await fetch(`${api}/api/state`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initData }),
-    });
-    const data = await res.json();
-    if (!data.ok) {
-      apiStatus = 'error';
-      apiError = data.error || 'Не удалось получить баланс.';
-    } else {
-      liveState = data.state;
-      apiStatus = 'ok';
-    }
-  } catch (err) {
-    apiStatus = 'error';
-    apiError = 'Нет связи с API-сервером бота.';
-  }
-  renderDetail();
-}
-
-async function sendShopAction(payload) {
-  haptic('medium');
-  const api = getApiBase();
-  const initData = getInitData();
-  if (!api || !initData) {
-    showToast('🔒 Покупки доступны только при подключении к боту в Telegram');
-    return;
-  }
-  try {
-    const res = await fetch(`${api}/api/buy`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, initData }),
-    });
-    const data = await res.json();
-    if (data.state) liveState = data.state;
-    const plainMsg = String(data.message || data.error || 'Готово').replace(/<[^>]+>/g, '');
-    showToast(plainMsg.slice(0, 68));
-    renderDetail();
-  } catch (_) {
-    showToast('❌ Ошибка связи с сервером бота');
-  }
-}
+// Shop works via one-tap copy commands sent straight to the bot chat!
 
 function totalCommandsCount() {
   return CATEGORIES.reduce((sum, c) => sum + c.commands.length, 0);
@@ -656,86 +574,88 @@ function renderMogInteractive() {
 }
 
 function renderShopInteractive() {
-  const connected = apiStatus === 'ok' && liveState;
-  const van = connected ? liveState.vanurki : 0;
-  const plus = connected ? liveState.vanurki_plus : 0;
-  const hIdx = connected ? liveState.hammer_idx : 0;
-  const ownedFarms = connected ? (liveState.farms || {}) : {};
-  const rate = connected ? liveState.farm_rate : 0;
-  const apiBase = getApiBase();
-
-  const statusBanner = connected
-    ? `<div class="glass rounded-2xl p-3.5 mt-4 mb-3">
-         <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-           <span class="text-xs font-bold text-emerald-300">🟢 Баланс синхронизирован</span>
-           <span class="text-[11px] text-violet-200">${escapeHtml(liveState.tier_emoji)} ${escapeHtml(liveState.tier_name)} (${liveState.hits}/${liveState.req_hits})</span>
-         </div>
-         <div class="text-xs text-violet-100">
-           💊 Ванюрки: <b>${van}</b> &nbsp;|&nbsp; ✨ Плюс: <b>${plus}</b> &nbsp;|&nbsp; ⚡ Фермы: <b>+${rate}/ч</b>
-         </div>
-       </div>`
-    : `<div class="glass rounded-2xl p-3.5 mt-4 mb-3 border border-amber-400/35">
-         <div class="text-xs font-bold text-amber-300 mb-1">🔒 Баланс не подключён (покупки заблокированы)</div>
-         <div class="text-[11px] text-[#cfc8e8] mb-2">${escapeHtml(apiError || 'Открой через @Vanuramanagetbot и подключи API-сервер.')}</div>
-         <div class="flex gap-2">
-           <input id="apiUrlInput" type="url" value="${escapeHtml(apiBase)}" placeholder="https://api.example.com" class="search-input flex-1 px-2.5 py-1.5 rounded-lg text-[11px]" />
-           <button id="saveApiBtn" type="button" class="px-3 py-1.5 rounded-lg text-[11px] font-bold text-white" style="background:linear-gradient(135deg,#7c3aed,#a855f7);">Сохранить</button>
-         </div>
-       </div>`;
-
   const hammersHtml = HAMMERS.map((h, i) => {
-    const owned = connected && i <= hIdx;
-    const isCur = connected && i === hIdx;
-    const canBuy = connected && i > hIdx && van >= h.price;
+    if (i === 0) {
+      return `
+        <div class="rounded-2xl p-3 border border-violet-400/20 bg-white/[0.03] flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5"><span>${h.emoji}</span><span>${h.name}</span></div>
+            <div class="text-[11px] text-[#9b95b3] mt-0.5">Сила: <b class="text-emerald-300">+${h.power}</b> • КД: <b class="text-violet-200">${h.cd}</b></div>
+          </div>
+          <span class="text-[10.5px] font-bold px-2.5 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 shrink-0">Старт</span>
+        </div>
+      `;
+    }
+    const buyCmd = `/appmolotok ${i}`;
     return `
-      <div class="rounded-2xl p-3 border ${isCur ? 'border-violet-400/60 bg-violet-500/15' : 'border-violet-400/15 bg-white/[0.03]'} flex items-center justify-between gap-2">
+      <div class="rounded-2xl p-3 border border-violet-400/18 bg-white/[0.03] flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0">
           <div class="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5"><span>${h.emoji}</span><span>${h.name}</span></div>
-          <div class="text-[11px] text-[#9b95b3] mt-0.5">Сила: <b class="text-emerald-300">+${h.power}</b> • КД: <b class="text-violet-200">${h.cd}</b></div>
+          <div class="text-[11px] text-[#9b95b3] mt-0.5">Сила: <b class="text-emerald-300">+${h.power}</b> • КД: <b class="text-violet-200">${h.cd}</b> • Цена: <b class="text-amber-300">${h.price} ван.</b></div>
         </div>
-        ${owned
-          ? `<span class="text-[10.5px] font-bold px-2.5 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 shrink-0">${isCur ? 'Активен' : 'Открыт'}</span>`
-          : `<button type="button" data-buy-hammer="${h.id}" ${canBuy ? '' : 'disabled'} class="text-[11px] font-bold px-3 py-1.5 rounded-xl text-white shrink-0 ${canBuy ? 'active:scale-95' : 'opacity-45 cursor-not-allowed'}" style="background: linear-gradient(135deg,#7c3aed,#a855f7);">${h.price} ван.</button>`
-        }
+        <button type="button" data-copy="${buyCmd}" class="cmd-chip px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0">
+          <span>${buyCmd}</span>
+          <i data-lucide="copy" class="w-3 h-3 opacity-80"></i>
+        </button>
       </div>
     `;
   }).join('');
 
-  const farmsHtml = FARMS.map((f) => {
-    const cnt = ownedFarms[f.id] || 0;
-    const canBuy = connected && plus >= f.price;
+  const farmsHtml = FARMS.map((f, i) => {
+    const buyCmd = `/appFerma ${i + 1}`;
     return `
-      <div class="rounded-2xl p-3 border border-violet-400/15 bg-white/[0.03] flex items-center justify-between gap-2">
+      <div class="rounded-2xl p-3 border border-violet-400/18 bg-white/[0.03] flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0">
-          <div class="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5"><span>${f.emoji}</span><span>${f.name}</span>${cnt ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-200">×${cnt}</span>` : ''}</div>
-          <div class="text-[11px] text-[#9b95b3] mt-0.5">Доход: <b class="text-emerald-300">+${f.rate} ванюрок/ч</b></div>
+          <div class="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5"><span>${f.emoji}</span><span>${f.name}</span></div>
+          <div class="text-[11px] text-[#9b95b3] mt-0.5">Доход: <b class="text-emerald-300">+${f.rate}/ч</b> • Цена: <b class="text-amber-300">${f.price} Ван. Плюс</b></div>
         </div>
-        <button type="button" data-buy-farm="${f.id}" ${canBuy ? '' : 'disabled'} class="text-[11px] font-bold px-3 py-1.5 rounded-xl text-white shrink-0 ${canBuy ? 'active:scale-95' : 'opacity-45 cursor-not-allowed'}" style="background: linear-gradient(135deg,#059669,#10b981);">${f.price} плюс</button>
+        <button type="button" data-copy="${buyCmd}" class="cmd-chip px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0">
+          <span>${buyCmd}</span>
+          <i data-lucide="copy" class="w-3 h-3 opacity-80"></i>
+        </button>
       </div>
     `;
   }).join('');
-
-  const canSkip = connected && van >= 7;
-  const canMaz = connected && van >= 30;
 
   return `
-    ${statusBanner}
-    <div class="glass rounded-2xl p-4 mb-3">
-      <div class="text-sm font-bold text-white mb-2.5">🧴 Ускорители</div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <button type="button" data-buy-skip="1" ${canSkip ? '' : 'disabled'} class="rounded-2xl p-3 border border-violet-400/25 bg-violet-500/10 text-left transition ${canSkip ? 'hover:bg-violet-500/20 active:scale-95' : 'opacity-45 cursor-not-allowed'}">
-          <div class="text-xs font-bold text-white">⏩ Скип таймера молотка</div>
-          <div class="text-[11px] text-[#bdb6d6] mt-0.5">Сбрасывает КД сразу • <b class="text-violet-200">7 ванюрок</b></div>
-        </button>
-        <button type="button" data-buy-maz="1" ${canMaz ? '' : 'disabled'} class="rounded-2xl p-3 border border-violet-400/25 bg-violet-500/10 text-left transition ${canMaz ? 'hover:bg-violet-500/20 active:scale-95' : 'opacity-45 cursor-not-allowed'}">
-          <div class="text-xs font-bold text-white">🧴 Мазь от прыщей</div>
-          <div class="text-[11px] text-[#bdb6d6] mt-0.5">+15 к прогрессу челюсти • <b class="text-violet-200">30 ванюрок</b></div>
-        </button>
+    <div class="glass rounded-2xl p-3.5 mt-4 mb-3">
+      <div class="text-xs font-bold text-emerald-300 mb-1">💡 Как покупать</div>
+      <div class="text-[12px] text-[#d6cff0] leading-relaxed">
+        Нажми на команду — она скопируется. Отправь её в чат с ботом: он сам проверит твой реальный баланс, спишет ванюрки и выдаст покупку!
       </div>
     </div>
 
     <div class="glass rounded-2xl p-4 mb-3">
-      <div class="text-sm font-bold text-white mb-2.5">🔨 Улучшение молотков</div>
+      <div class="text-sm font-bold text-white mb-2.5">🧴 Ускорители</div>
+      <div class="space-y-2">
+        <div class="rounded-2xl p-3 border border-violet-400/18 bg-white/[0.03] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs sm:text-sm font-bold text-white">⏩ Скип таймера молотка</div>
+            <div class="text-[11px] text-[#9b95b3] mt-0.5">Сбрасывает КД сразу • Цена: <b class="text-amber-300">7 ван.</b></div>
+          </div>
+          <button type="button" data-copy="/appskip" class="cmd-chip px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0">
+            <span>/appskip</span>
+            <i data-lucide="copy" class="w-3 h-3 opacity-80"></i>
+          </button>
+        </div>
+        <div class="rounded-2xl p-3 border border-violet-400/18 bg-white/[0.03] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs sm:text-sm font-bold text-white">🧴 Мазь от прыщей</div>
+            <div class="text-[11px] text-[#9b95b3] mt-0.5"><b class="text-emerald-300">+15</b> к прогрессу челюсти • Цена: <b class="text-amber-300">30 ван.</b></div>
+          </div>
+          <button type="button" data-copy="/appmaz" class="cmd-chip px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0">
+            <span>/appmaz</span>
+            <i data-lucide="copy" class="w-3 h-3 opacity-80"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="glass rounded-2xl p-4 mb-3">
+      <div class="flex items-center justify-between mb-2.5">
+        <div class="text-sm font-bold text-white">🔨 Молотки</div>
+        <span class="text-[10.5px] text-amber-300">за Ванюрки</span>
+      </div>
       <div class="space-y-2">${hammersHtml}</div>
     </div>
 
@@ -896,27 +816,6 @@ function renderDetail() {
       if (window.lucide) lucide.createIcons();
     });
   });
-  sec.querySelectorAll('[data-buy-hammer]').forEach((b) => {
-    b.addEventListener('click', () => sendShopAction({ action: 'buy_hammer', hammer_id: b.getAttribute('data-buy-hammer') }));
-  });
-  sec.querySelectorAll('[data-buy-farm]').forEach((b) => {
-    b.addEventListener('click', () => sendShopAction({ action: 'buy_farm', farm_id: b.getAttribute('data-buy-farm') }));
-  });
-  sec.querySelectorAll('[data-buy-skip]').forEach((b) => {
-    b.addEventListener('click', () => sendShopAction({ action: 'buy_skip' }));
-  });
-  sec.querySelectorAll('[data-buy-maz]').forEach((b) => {
-    b.addEventListener('click', () => sendShopAction({ action: 'buy_maz' }));
-  });
-  const saveApiBtn = document.getElementById('saveApiBtn');
-  if (saveApiBtn) {
-    saveApiBtn.addEventListener('click', () => {
-      const inp = document.getElementById('apiUrlInput');
-      const v = (inp ? inp.value : '').trim().replace(/\/+$/, '');
-      try { localStorage.setItem('mv_api_url', v); } catch (_) {}
-      fetchLiveState();
-    });
-  }
   const simBtn = document.getElementById('pussySimBtn');
   if (simBtn) simBtn.addEventListener('click', rollPussySample);
 
@@ -968,7 +867,6 @@ document.getElementById('resetFilterBtn').addEventListener('click', () => {
 
 // Initial render
 renderAll();
-fetchLiveState();
 </script>
 </body>
 </html>
