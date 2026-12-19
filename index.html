@@ -448,52 +448,121 @@ const CATEGORIES = [
 let activeCategory = 'home';
 let searchQuery = '';
 let selectedMogFrom = 0;
-let demoWallet = { vanurki: 120, plus: 500, hammerIdx: 0, farms: {} };
-
-function sendShopAction(payload, fallbackMsg) {
-  haptic('medium');
+// Live API sync (real SQLite balances via Telegram initData HMAC verification)
+const DEFAULT_API_URL = '';
+function getApiBase() {
   try {
-    if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) {
-      window.Telegram.WebApp.sendData(JSON.stringify(payload));
-      showToast('Запрос отправлен боту!');
-      return;
-    }
+    const p = new URLSearchParams(window.location.search).get('api');
+    if (p) return p.replace(/\/+$/, '');
+    const saved = localStorage.getItem('mv_api_url');
+    if (saved) return saved.replace(/\/+$/, '');
   } catch (_) {}
-  // Interactive preview mode (outside Telegram)
-  if (payload.action === 'buy_skip') {
-    if (demoWallet.vanurki < 7) return showToast('Нужно 7 ванюрок (демо)');
-    demoWallet.vanurki = +(demoWallet.vanurki - 7).toFixed(1);
-    showToast('⏩ Демо: таймер скипнут (-7 ванюрок)');
-  } else if (payload.action === 'buy_maz') {
-    if (demoWallet.vanurki < 30) return showToast('Нужно 30 ванюрок (демо)');
-    demoWallet.vanurki = +(demoWallet.vanurki - 30).toFixed(1);
-    showToast('🧴 Демо: мазь куплена (+15 прогресс)');
-  } else if (payload.action === 'buy_hammer') {
-    const idx = HAMMERS.findIndex((h) => h.id === payload.hammer_id);
-    if (idx <= demoWallet.hammerIdx) return showToast('Уже куплено или лучше');
-    const h = HAMMERS[idx];
-    if (demoWallet.vanurki < h.price) return showToast(`Нужно ${h.price} ванюрок (демо)`);
-    demoWallet.vanurki = +(demoWallet.vanurki - h.price).toFixed(1);
-    demoWallet.hammerIdx = idx;
-    showToast(`${h.emoji} Демо: куплен ${h.name}!`);
-  } else if (payload.action === 'buy_farm') {
-    const f = FARMS.find((x) => x.id === payload.farm_id);
-    if (!f) return;
-    if (demoWallet.plus < f.price) return showToast(`Нужно ${f.price} Ван. Плюс (демо)`);
-    demoWallet.plus = +(demoWallet.plus - f.price).toFixed(1);
-    demoWallet.farms[f.id] = (demoWallet.farms[f.id] || 0) + 1;
-    showToast(`${f.emoji} Демо: куплена ${f.name}!`);
-  } else {
-    showToast(fallbackMsg || 'Готово');
+  if (DEFAULT_API_URL) return DEFAULT_API_URL.replace(/\/+$/, '');
+  if (window.location.protocol === 'https:' && !window.location.hostname.includes('github.io') && !window.location.hostname.includes('vercel.app')) {
+    return window.location.origin;
+  }
+  return '';
+}
+function getInitData() {
+  try {
+    return (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || '';
+  } catch (_) { return ''; }
+}
+
+let liveState = null; // null = not yet loaded from bot
+let apiStatus = 'idle'; // idle | loading | ok | error
+let apiError = '';
+
+async function fetchLiveState() {
+  const api = getApiBase();
+  const initData = getInitData();
+  if (!api || !initData) {
+    apiStatus = 'error';
+    apiError = !api
+      ? 'Укажи HTTPS-адрес API бота (например https://твой-домен.com).'
+      : 'Открой Mini App внутри Telegram (https://t.me/Vanuramanagetbot/VanuraSetings).';
+    renderDetail();
+    return;
+  }
+  apiStatus = 'loading';
+  apiError = '';
+  try {
+    const res = await fetch(`${api}/api/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      apiStatus = 'error';
+      apiError = data.error || 'Не удалось получить баланс.';
+    } else {
+      liveState = data.state;
+      apiStatus = 'ok';
+    }
+  } catch (err) {
+    apiStatus = 'error';
+    apiError = 'Нет связи с API-сервером бота.';
   }
   renderDetail();
 }
 
+async function sendShopAction(payload) {
+  haptic('medium');
+  const api = getApiBase();
+  const initData = getInitData();
+  if (!api || !initData) {
+    showToast('🔒 Покупки доступны только при подключении к боту в Telegram');
+    return;
+  }
+  try {
+    const res = await fetch(`${api}/api/buy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, initData }),
+    });
+    const data = await res.json();
+    if (data.state) liveState = data.state;
+    const plainMsg = String(data.message || data.error || 'Готово').replace(/<[^>]+>/g, '');
+    showToast(plainMsg.slice(0, 68));
+    renderDetail();
+  } catch (_) {
+    showToast('❌ Ошибка связи с сервером бота');
+  }
+}
+
 function renderShopInteractive() {
-  const rate = FARMS.reduce((s, f) => s + (demoWallet.farms[f.id] || 0) * f.rate, 0);
+  const connected = apiStatus === 'ok' && liveState;
+  const van = connected ? liveState.vanurki : 0;
+  const plus = connected ? liveState.vanurki_plus : 0;
+  const hIdx = connected ? liveState.hammer_idx : 0;
+  const ownedFarms = connected ? (liveState.farms || {}) : {};
+  const rate = connected ? liveState.farm_rate : 0;
+  const apiBase = getApiBase();
+
+  const statusBanner = connected
+    ? `<div class="glass rounded-2xl p-3.5 mt-4 mb-3">
+         <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+           <span class="text-xs font-bold text-emerald-300">🟢 Баланс синхронизирован</span>
+           <span class="text-[11px] text-violet-200">${escapeHtml(liveState.tier_emoji)} ${escapeHtml(liveState.tier_name)} (${liveState.hits}/${liveState.req_hits})</span>
+         </div>
+         <div class="text-xs text-violet-100">
+           💊 Ванюрки: <b>${van}</b> &nbsp;|&nbsp; ✨ Плюс: <b>${plus}</b> &nbsp;|&nbsp; ⚡ Фермы: <b>+${rate}/ч</b>
+         </div>
+       </div>`
+    : `<div class="glass rounded-2xl p-3.5 mt-4 mb-3 border border-amber-400/35">
+         <div class="text-xs font-bold text-amber-300 mb-1">🔒 Баланс не подключён (покупки заблокированы)</div>
+         <div class="text-[11px] text-[#cfc8e8] mb-2">${escapeHtml(apiError || 'Открой через @Vanuramanagetbot и подключи API-сервер.')}</div>
+         <div class="flex gap-2">
+           <input id="apiUrlInput" type="url" value="${escapeHtml(apiBase)}" placeholder="https://api.example.com" class="search-input flex-1 px-2.5 py-1.5 rounded-lg text-[11px]" />
+           <button id="saveApiBtn" type="button" class="px-3 py-1.5 rounded-lg text-[11px] font-bold text-white" style="background:linear-gradient(135deg,#7c3aed,#a855f7);">Сохранить</button>
+         </div>
+       </div>`;
+
   const hammersHtml = HAMMERS.map((h, i) => {
-    const owned = i <= demoWallet.hammerIdx;
-    const isCur = i === demoWallet.hammerIdx;
+    const owned = connected && i <= hIdx;
+    const isCur = connected && i === hIdx;
+    const canBuy = connected && i > hIdx && van >= h.price;
     return `
       <div class="rounded-2xl p-3 border ${isCur ? 'border-violet-400/60 bg-violet-500/15' : 'border-violet-400/15 bg-white/[0.03]'} flex items-center justify-between gap-2">
         <div class="min-w-0">
@@ -502,41 +571,39 @@ function renderShopInteractive() {
         </div>
         ${owned
           ? `<span class="text-[10.5px] font-bold px-2.5 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 shrink-0">${isCur ? 'Активен' : 'Открыт'}</span>`
-          : `<button type="button" data-buy-hammer="${h.id}" class="text-[11px] font-bold px-3 py-1.5 rounded-xl text-white shrink-0 active:scale-95" style="background: linear-gradient(135deg,#7c3aed,#a855f7);">${h.price} ван.</button>`
+          : `<button type="button" data-buy-hammer="${h.id}" ${canBuy ? '' : 'disabled'} class="text-[11px] font-bold px-3 py-1.5 rounded-xl text-white shrink-0 ${canBuy ? 'active:scale-95' : 'opacity-45 cursor-not-allowed'}" style="background: linear-gradient(135deg,#7c3aed,#a855f7);">${h.price} ван.</button>`
         }
       </div>
     `;
   }).join('');
 
   const farmsHtml = FARMS.map((f) => {
-    const cnt = demoWallet.farms[f.id] || 0;
+    const cnt = ownedFarms[f.id] || 0;
+    const canBuy = connected && plus >= f.price;
     return `
       <div class="rounded-2xl p-3 border border-violet-400/15 bg-white/[0.03] flex items-center justify-between gap-2">
         <div class="min-w-0">
           <div class="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5"><span>${f.emoji}</span><span>${f.name}</span>${cnt ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-200">×${cnt}</span>` : ''}</div>
           <div class="text-[11px] text-[#9b95b3] mt-0.5">Доход: <b class="text-emerald-300">+${f.rate} ванюрок/ч</b></div>
         </div>
-        <button type="button" data-buy-farm="${f.id}" class="text-[11px] font-bold px-3 py-1.5 rounded-xl text-white shrink-0 active:scale-95" style="background: linear-gradient(135deg,#059669,#10b981);">${f.price} плюс</button>
+        <button type="button" data-buy-farm="${f.id}" ${canBuy ? '' : 'disabled'} class="text-[11px] font-bold px-3 py-1.5 rounded-xl text-white shrink-0 ${canBuy ? 'active:scale-95' : 'opacity-45 cursor-not-allowed'}" style="background: linear-gradient(135deg,#059669,#10b981);">${f.price} плюс</button>
       </div>
     `;
   }).join('');
 
-  return `
-    <div class="glass rounded-2xl p-3.5 mt-4 mb-3 flex flex-wrap items-center justify-between gap-2">
-      <div class="text-xs text-violet-200">
-        💊 Ванюрки: <b>${demoWallet.vanurki}</b> &nbsp;|&nbsp; ✨ Плюс: <b>${demoWallet.plus}</b> &nbsp;|&nbsp; ⚡ Фермы: <b>+${rate}/ч</b>
-      </div>
-      <span class="text-[10px] text-[#8d86aa]">в Telegram списывает реальный баланс</span>
-    </div>
+  const canSkip = connected && van >= 7;
+  const canMaz = connected && van >= 30;
 
+  return `
+    ${statusBanner}
     <div class="glass rounded-2xl p-4 mb-3">
       <div class="text-sm font-bold text-white mb-2.5">🧴 Ускорители</div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <button type="button" data-buy-skip="1" class="rounded-2xl p-3 border border-violet-400/25 bg-violet-500/10 hover:bg-violet-500/20 text-left transition active:scale-95">
+        <button type="button" data-buy-skip="1" ${canSkip ? '' : 'disabled'} class="rounded-2xl p-3 border border-violet-400/25 bg-violet-500/10 text-left transition ${canSkip ? 'hover:bg-violet-500/20 active:scale-95' : 'opacity-45 cursor-not-allowed'}">
           <div class="text-xs font-bold text-white">⏩ Скип таймера молотка</div>
           <div class="text-[11px] text-[#bdb6d6] mt-0.5">Сбрасывает КД сразу • <b class="text-violet-200">7 ванюрок</b></div>
         </button>
-        <button type="button" data-buy-maz="1" class="rounded-2xl p-3 border border-violet-400/25 bg-violet-500/10 hover:bg-violet-500/20 text-left transition active:scale-95">
+        <button type="button" data-buy-maz="1" ${canMaz ? '' : 'disabled'} class="rounded-2xl p-3 border border-violet-400/25 bg-violet-500/10 text-left transition ${canMaz ? 'hover:bg-violet-500/20 active:scale-95' : 'opacity-45 cursor-not-allowed'}">
           <div class="text-xs font-bold text-white">🧴 Мазь от прыщей</div>
           <div class="text-[11px] text-[#bdb6d6] mt-0.5">+15 к прогрессу челюсти • <b class="text-violet-200">30 ванюрок</b></div>
         </button>
@@ -554,129 +621,6 @@ function renderShopInteractive() {
         <span class="text-[10.5px] text-emerald-300">за Ванюрки Плюс</span>
       </div>
       <div class="space-y-2">${farmsHtml}</div>
-    </div>
-  `;
-}
-
-function totalCommandsCount() {
-  return CATEGORIES.reduce((sum, c) => sum + c.commands.length, 0);
-}
-
-function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function highlightText(text, q) {
-  const safe = escapeHtml(text);
-  if (!q) return safe;
-  const escQ = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return safe.replace(new RegExp(`(${escQ})`, 'ig'), '<mark class="hl">$1</mark>');
-}
-
-let toastTimer = null;
-function showToast(msg) {
-  const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.classList.add('show');
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
-}
-
-function copyText(text) {
-  haptic('light');
-  const clean = text.trim();
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(clean).then(() => {
-      showToast(`Скопировано: ${clean}`);
-    }).catch(() => fallbackCopy(clean));
-  } else {
-    fallbackCopy(clean);
-  }
-}
-
-function fallbackCopy(clean) {
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = clean;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    showToast(`Скопировано: ${clean}`);
-  } catch (_) {
-    showToast(clean);
-  }
-}
-
-function rollPussySample() {
-  haptic('medium');
-  let delta;
-  if (Math.random() < 0.70) {
-    const vals = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];
-    const w = [6,8,10,10,11,11,10,9,8,7,5,4,3,2,2];
-    delta = weightedPick(vals, w);
-  } else {
-    const vals = [-1,-2,-3,-4,-5,-6,-7,-8,-9,-10,-11,-12,-13,-14,-15];
-    const w = [24,20,16,12,10,6,4,3,2,1.5,0.8,0.4,0.2,0.08,0.02];
-    delta = weightedPick(vals, w);
-  }
-  const out = document.getElementById('pussySimResult');
-  if (!out) return;
-  if (delta > 0) {
-    out.innerHTML = `<span class="text-emerald-300 font-extrabold text-lg">+${delta} см</span> <span class="text-xs text-violet-200/80 ml-1">🎉 Повезло! (шанс роста 70%)</span>`;
-  } else {
-    out.innerHTML = `<span class="text-rose-300 font-extrabold text-lg">${delta} см</span> <span class="text-xs text-violet-200/80 ml-1">😅 Не повезло (чаще −1..−5 см)</span>`;
-  }
-}
-
-function weightedPick(vals, weights) {
-  const sum = weights.reduce((a, b) => a + b, 0);
-  let r = Math.random() * sum;
-  for (let i = 0; i < vals.length; i++) {
-    r -= weights[i];
-    if (r <= 0) return vals[i];
-  }
-  return vals[0];
-}
-
-function renderMogInteractive() {
-  const tiersHtml = MOG_TIERS.map((t, idx) => {
-    const isSel = idx === selectedMogFrom;
-    const mazNeeded = Math.ceil(t.req / 15);
-    const vitNeeded = mazNeeded * 30;
-    return `
-      <button type="button" data-mog-idx="${idx}" class="w-full text-left rounded-xl p-2.5 border transition ${isSel ? 'bg-violet-500/20 border-violet-400/60' : 'bg-white/[0.03] border-violet-400/10 hover:border-violet-400/30'}">
-        <div class="flex items-center justify-between gap-2 mb-1.5">
-          <div class="flex items-center gap-2">
-            <span class="text-base">${t.emoji}</span>
-            <span class="text-xs sm:text-sm font-bold text-white">${t.name}</span>
-          </div>
-          <div class="text-[11px] font-semibold text-violet-200">${t.req} уд. • <span class="text-emerald-300">${t.chance}%</span></div>
-        </div>
-        <div class="progress-track h-1.5 rounded-full overflow-hidden">
-          <div class="progress-fill h-full rounded-full" style="width:${t.chance}%"></div>
-        </div>
-        ${isSel ? `<div class="mt-2 text-[11px] text-violet-200/90">Чтобы пройти только мазями: <b>${mazNeeded} мази</b> (${vitNeeded} ванюрок / по 5 ванюрок за победу в <code>/mog</code>).</div>` : ''}
-      </button>
-    `;
-  }).join('');
-
-  return `
-    <div class="glass rounded-2xl p-4 mt-4">
-      <div class="flex items-center justify-between mb-3">
-        <div class="flex items-center gap-2">
-          <i data-lucide="layers" class="w-4 h-4 text-violet-300"></i>
-          <h3 class="text-sm font-bold text-white">Лестница рангов MOG</h3>
-        </div>
-        <span class="text-[11px] text-[#9b95b3]">Нажми на ранг</span>
-      </div>
-      <div class="space-y-2" id="mogLadder">${tiersHtml}</div>
     </div>
   `;
 }
@@ -840,6 +784,15 @@ function renderDetail() {
   sec.querySelectorAll('[data-buy-maz]').forEach((b) => {
     b.addEventListener('click', () => sendShopAction({ action: 'buy_maz' }));
   });
+  const saveApiBtn = document.getElementById('saveApiBtn');
+  if (saveApiBtn) {
+    saveApiBtn.addEventListener('click', () => {
+      const inp = document.getElementById('apiUrlInput');
+      const v = (inp ? inp.value : '').trim().replace(/\/+$/, '');
+      try { localStorage.setItem('mv_api_url', v); } catch (_) {}
+      fetchLiveState();
+    });
+  }
   const simBtn = document.getElementById('pussySimBtn');
   if (simBtn) simBtn.addEventListener('click', rollPussySample);
 
@@ -891,6 +844,7 @@ document.getElementById('resetFilterBtn').addEventListener('click', () => {
 
 // Initial render
 renderAll();
+fetchLiveState();
 </script>
 </body>
 </html>
